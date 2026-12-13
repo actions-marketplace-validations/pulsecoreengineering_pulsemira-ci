@@ -49,14 +49,17 @@ Every step, board and pin name is in the
 |---|---|---|
 | `token` | | Your PulseMIRA API key. Builds and ESP32 tests need it. |
 | `path` | `.` | The folder with the sketch and its `*.test.yaml` files |
-| `board` | | `uno`, `nano`, `mega`, `pico` or `esp32` (or `"board"` in `pulsemira.json`) |
+| `board` | | `uno`, `nano`, `mega`, `pico` or `esp32`; `all` for every board, or a list such as `uno,pico` (or `"board"` in `pulsemira.json`) |
 | `scenarios` | every `*.test.yaml` | Scenario files to run, separated by spaces |
 | `firmware` | | Test an already-built `.hex`, `.uf2` or `.bin` instead of building |
 | `timeout` | | Overrides every scenario's timeout, for example `20s` |
 | `junit` | `pulsemira-results.xml` | Where to write a JUnit XML report |
 
 The step fails when a test fails (exit code 1), when the setup is wrong
-(exit code 2), or when the sketch doesn't build (exit code 3).
+(exit code 2), or when the sketch doesn't build (exit code 3). With
+`board: all`, the sketch is built and tested on every board, the log ends
+with a pass/fail line per board, and the step fails if any board fails.
+Each board's runs use CI minutes.
 
 ## CI minutes
 

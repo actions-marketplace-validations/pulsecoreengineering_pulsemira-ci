@@ -13,7 +13,7 @@ inputs:
     required: false
     default: .
   board:
-    description: uno, nano, mega, pico or esp32. Can also be set as "board" in pulsemira.json.
+    description: uno, nano, mega, pico or esp32; "all" for every board, or a list such as uno,pico. Can also be set as "board" in pulsemira.json.
     required: false
   scenarios:
     description: Scenario files to run, separated by spaces. By default every *.test.yaml in the folder.

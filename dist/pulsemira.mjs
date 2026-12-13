@@ -12,9 +12,20 @@ var BOARDS = {
   pico: { engine: "pico" },
   esp32: { engine: "esp32" }
 };
+function parseBoards(value) {
+  const parts = (Array.isArray(value) ? value.map(String) : [String(value ?? "")]).flatMap((v) => v.split(/[\s,]+/)).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) return [];
+  if (parts.includes("all")) return Object.keys(BOARDS);
+  const out = [];
+  for (const p of parts) {
+    boardInfo(p);
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
 function boardInfo(name) {
   const b = BOARDS[String(name || "").toLowerCase()];
-  if (!b) throw new Error(`board "${name}" can't be simulated in tests. Boards: ${Object.keys(BOARDS).join(", ")}`);
+  if (!b) throw new Error(`board "${name}" can't be simulated in tests. Boards: ${Object.keys(BOARDS).join(", ")}, or all`);
   return { name: String(name).toLowerCase(), ...b };
 }
 function pinKey(board, pin) {
@@ -120,7 +131,8 @@ async function loadProject(dir = ".", { board, sketch } = {}) {
   }
   return {
     dir,
-    board: (board || config.board || "").toLowerCase() || null,
+    // One board ("uno"), several ("uno,pico", or a list in pulsemira.json) or "all".
+    board: boardSetting(board || config.board),
     sketchName,
     source,
     files,
@@ -130,6 +142,10 @@ async function loadProject(dir = ".", { board, sketch } = {}) {
     timeout: config.timeout ?? null,
     rel: (p) => relative(process.cwd(), p) || "."
   };
+}
+function boardSetting(v) {
+  if (Array.isArray(v)) v = v.map(String).join(",");
+  return String(v || "").trim().toLowerCase() || null;
 }
 async function findScenarios(dir) {
   const out = [];
@@ -434,6 +450,16 @@ function pinOf(arg, where) {
   if (pin === void 0 || pin === null || pin === "") throw new ScenarioError(`${where}: needs a pin, e.g. { pin: 13, value: 1 }`);
   return String(pin);
 }
+function boardsOf(v, source) {
+  if (v === void 0 || v === null || v === "") return null;
+  const list = (Array.isArray(v) ? v : String(v).split(/[\s,]+/)).map((b) => String(b).trim().toLowerCase()).filter(Boolean);
+  if (!list.length) return null;
+  for (const b of list) {
+    if (!BOARDS[b]) throw new ScenarioError(`${source}: boards: "${b}" isn't a board. Boards: ${Object.keys(BOARDS).join(", ")}`);
+  }
+  return list;
+}
+var scenarioRunsOn = (scenario, board) => !scenario.boards || scenario.boards.includes(board);
 function normalizeScenario(raw, source = "scenario") {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ScenarioError(`${source}: expected a map with "steps"`);
@@ -443,6 +469,7 @@ function normalizeScenario(raw, source = "scenario") {
   const out = {
     name: raw.name ? String(raw.name) : source,
     timeoutMs: raw.timeout !== void 0 ? parseDuration(raw.timeout, `${source}: timeout`) : DEFAULT_TIMEOUT_MS,
+    boards: boardsOf(raw.boards, source),
     steps: []
   };
   steps.forEach((s, i) => {
@@ -1045,24 +1072,35 @@ var esc = (s) => String(s).replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;
 function junitXml(results, suite = "pulsemira") {
   const failures = results.filter((r) => !r.ok).length;
   const time = results.reduce((a, r) => a + (r.wallMs || 0), 0) / 1e3;
-  const cases = results.map((r) => {
-    const head = `    <testcase classname="${esc(suite)}" name="${esc(r.name)}" time="${((r.wallMs || 0) / 1e3).toFixed(3)}"`;
-    if (r.ok) return `${head}/>`;
-    return `${head}>
+  const groups = /* @__PURE__ */ new Map();
+  for (const r of results) {
+    const name = r.board ? `${suite}-${r.board}` : suite;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(r);
+  }
+  if (!groups.size) groups.set(suite, []);
+  const suites = [...groups].map(([name, rs]) => {
+    const f = rs.filter((r) => !r.ok).length;
+    const t = rs.reduce((a, r) => a + (r.wallMs || 0), 0) / 1e3;
+    const cases = rs.map((r) => {
+      const head = `    <testcase classname="${esc(name)}" name="${esc(r.name)}" time="${((r.wallMs || 0) / 1e3).toFixed(3)}"`;
+      if (r.ok) return `${head}/>`;
+      return `${head}>
       <failure message="${esc(r.message)}">${esc(r.detail || r.message)}</failure>
     </testcase>`;
+    });
+    return `  <testsuite name="${esc(name)}" tests="${rs.length}" failures="${f}" time="${t.toFixed(3)}">
+${cases.join("\n")}${cases.length ? "\n" : ""}  </testsuite>`;
   });
   return `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites tests="${results.length}" failures="${failures}" time="${time.toFixed(3)}">
-  <testsuite name="${esc(suite)}" tests="${results.length}" failures="${failures}" time="${time.toFixed(3)}">
-${cases.join("\n")}
-  </testsuite>
+${suites.join("\n")}
 </testsuites>
 `;
 }
 
 // src/cli.js
-var VERSION = "1.0.0";
+var VERSION = "1.1.0";
 var DEFAULT_COMPILE_URL = "https://pulse-compiler-production.up.railway.app";
 var DEFAULT_ESP32_URL = "wss://run.mira.pulsecoreengineering.com";
 var HELP = `pulsemira ${VERSION} \u2014 build and test Arduino sketches with PulseMIRA
@@ -1072,7 +1110,8 @@ Usage:
   pulsemira compile [folder] [options]   only build it
 
 Options:
-  -b, --board <name>       ${Object.keys(BOARDS).join(", ")} (or "board" in pulsemira.json)
+  -b, --board <name>       ${Object.keys(BOARDS).join(", ")} (or "board" in pulsemira.json);
+                           "all" for every board, or a list such as uno,pico
   -s, --scenario <file>    a scenario to run; repeat for more (default: *.test.yaml)
       --sketch <file>      which .ino is the sketch, if the folder has several
       --firmware <file>    test this .hex/.uf2/.bin instead of building
@@ -1085,6 +1124,12 @@ Options:
                            default ${DEFAULT_ESP32_URL})
   -h, --help               show this
   -v, --version            show the version
+
+With several boards, the sketch is built and tested on each one in turn,
+and a pass/fail line is printed for each board. The exit code is the most
+serious one: 3 a board didn't build, 2 setup, 1 a test failed. A scenario
+with "boards: [uno, nano]" runs only on those boards. Each board's runs use
+CI minutes.
 
 Your PulseMIRA API key goes in the PULSEMIRA_TOKEN environment variable
 (make one under API keys in the editor). Builds and ESP32 runs need it.
@@ -1160,20 +1205,48 @@ ${HELP}`);
   try {
     const project = await loadProject(folder, { board: args.board, sketch: args.sketch });
     if (!project.board) throw new UsageError('say which board with --board (or "board" in pulsemira.json)');
-    const board = boardInfo(project.board);
+    const boards = parseBoards(project.board).map(boardInfo);
+    if (!boards.length) throw new UsageError('say which board with --board (or "board" in pulsemira.json)');
+    const several = boards.length > 1;
+    if (several && args.firmware) throw new UsageError("--firmware is one board's file; test it with a single --board");
+    if (several && args.out) throw new UsageError("--out saves one board's file; leave it out and each board's firmware is saved as <board>-<name>");
+    if (several && !token) throw new UsageError("testing several boards builds the sketch on PulseMIRA for each one, which needs a PulseMIRA API key in PULSEMIRA_TOKEN");
     let firmware;
     if (args.firmware) {
       firmware = await readFile3(args.firmware).catch((e) => {
         throw new UsageError(`can't read ${args.firmware}: ${e.code || e.message}`);
       });
-      checkFirmwareKind(board, args.firmware);
+      checkFirmwareKind(boards[0], args.firmware);
     }
     if (command === "compile") {
-      const built = await build(project, board, { url, token, say, quiet: args.quiet });
-      const file = args.out || built.filename || `firmware${board.engine === "avr" ? ".hex" : board.engine === "pico" ? ".uf2" : ".bin"}`;
-      await writeFile(file, built.firmware);
-      say(`Saved ${file} (${built.firmware.length} bytes)`);
-      return 0;
+      if (!several) {
+        const board = boards[0];
+        const built = await build(project, board, { url, token, say, quiet: args.quiet });
+        const file = args.out || built.filename || `firmware${firmwareExt(board)}`;
+        await writeFile(file, built.firmware);
+        say(`Saved ${file} (${built.firmware.length} bytes)`);
+        return 0;
+      }
+      const summary2 = [];
+      for (const board of boards) {
+        say(`
+\u2501\u2501 ${board.name} \u2501\u2501`);
+        try {
+          const built = await build(project, board, { url, token, say, quiet: args.quiet });
+          const file = `${board.name}-${built.filename || `firmware${firmwareExt(board)}`}`;
+          await writeFile(file, built.firmware);
+          say(`Saved ${file} (${built.firmware.length} bytes)`);
+          summary2.push({ board: board.name, code: 0, text: `built, saved ${file}` });
+        } catch (e) {
+          if (!(e instanceof BuildError)) throw e;
+          if (e.log) warn(e.log.trimEnd());
+          warn(`pulsemira: ${board.name}: ${e.message}`);
+          summary2.push({ board: board.name, code: buildErrorCode(e), text: `didn't build: ${e.message}` });
+          if (buildErrorCode(e) === 2) break;
+        }
+      }
+      printBoardSummary(say, summary2, boards);
+      return worstCode(summary2);
     }
     const files = args.scenarios.length ? args.scenarios : project.scenarios || await findScenarios(project.dir);
     if (!files.length) throw new UsageError(`no test scenarios: add a *.test.yaml file to ${project.rel(project.dir)} or pass --scenario`);
@@ -1184,6 +1257,9 @@ ${HELP}`);
       const ms = parseDuration(timeoutOverride, "--timeout");
       for (const s of scenarios) s.timeoutMs = ms;
     }
+    if (!boards.some((b) => scenarios.some((s) => scenarioRunsOn(s, b.name)))) {
+      throw new UsageError(`none of the scenarios runs on ${boards.map((b) => b.name).join(", ")} (see "boards:" in each scenario)`);
+    }
     let allowance = null;
     if (token) {
       allowance = await ciAllowance({ url, token });
@@ -1192,32 +1268,56 @@ ${HELP}`);
         warn(`pulsemira: this month's ${Math.round(ci.limit_s / 60)} CI minutes are used up` + (allowance.plan === "pro" ? "." : ". PulseMIRA Pro includes more."));
         return 2;
       }
-    } else if (board.engine === "esp32") {
+    } else if (boards[0].engine === "esp32") {
       throw new UsageError("ESP32 tests need a PulseMIRA API key in PULSEMIRA_TOKEN");
     }
-    if (!firmware) firmware = (await build(project, board, { url, token, say, quiet: args.quiet })).firmware;
-    const results = [];
-    let ciSeconds = 0;
-    for (const scenario of scenarios) {
+    const ctx = { project, scenarios, firmware, args, env, url, token, allowance, say, warn };
+    if (!several) {
+      const r = await testBoard(boards[0], ctx);
+      if (r.error) throw r.error;
+      const failed = r.results.filter((x) => !x.ok);
       say(`
-\u25B6 ${scenario.name} (${board.name})`);
-      const r = await runOne(board, firmware, scenario, { args, env, token, say });
-      results.push(r);
-      ciSeconds += Math.ceil(r.simMs / 1e3);
+${r.results.length - failed.length} passed, ${failed.length} failed` + (allowance?.ci ? ` \xB7 ${fmtMinutes(r.ciSeconds)} of CI time used` : ""));
+      if (args.junit) await writeFile(args.junit, junitXml(r.results));
+      return failed.length ? 1 : 0;
     }
-    if (token && allowance) {
-      await reportCiRun({ url, token, seconds: ciSeconds, run: runReport({ board: board.name, results, env }) });
+    const summary = [];
+    const allResults = [];
+    let ciSeconds = 0;
+    for (const board of boards) {
+      say(`
+\u2501\u2501 ${board.name} \u2501\u2501`);
+      const r = await testBoard(board, ctx);
+      ciSeconds += r.ciSeconds;
+      allResults.push(...r.results.map((x) => ({ ...x, board: board.name })));
+      if (r.skipped) {
+        summary.push({ board: board.name, code: 0, skipped: true, text: "skipped: no scenario for this board" });
+        continue;
+      }
+      if (r.error) {
+        const code = r.error instanceof BuildError ? buildErrorCode(r.error) : 2;
+        if (r.error instanceof BuildError && r.error.log) warn(r.error.log.trimEnd());
+        warn(`pulsemira: ${board.name}: ${r.error.message}`);
+        allResults.push({ board: board.name, name: "build", ok: false, simMs: 0, wallMs: 0, message: r.error.message });
+        summary.push({ board: board.name, code, text: `${code === 3 ? "didn't build" : "couldn't run"}: ${r.error.message}` });
+        if (code === 2) break;
+        continue;
+      }
+      const failed = r.results.filter((x) => !x.ok).length;
+      summary.push({
+        board: board.name,
+        code: failed ? 1 : 0,
+        text: `${r.results.length - failed} passed, ${failed} failed`
+      });
     }
-    const failed = results.filter((r) => !r.ok);
-    say(`
-${results.length - failed.length} passed, ${failed.length} failed` + (allowance?.ci ? ` \xB7 ${fmtMinutes(ciSeconds)} of CI time used` : ""));
-    if (args.junit) await writeFile(args.junit, junitXml(results));
-    return failed.length ? 1 : 0;
+    printBoardSummary(say, summary, boards, allowance?.ci ? ` \xB7 ${fmtMinutes(ciSeconds)} of CI time used` : "");
+    if (args.junit) await writeFile(args.junit, junitXml(allResults));
+    return worstCode(summary);
   } catch (e) {
     if (e instanceof BuildError) {
       if (e.log) warn(e.log.trimEnd());
       warn(`pulsemira: ${e.message}`);
-      return e.code === "sign_in_required" || e.code === "ci_minutes_used" || e.code === "pro_required" ? 2 : 3;
+      return buildErrorCode(e);
     }
     if (e instanceof UsageError || e instanceof ProjectError || e instanceof ScenarioError) {
       warn(`pulsemira: ${e.message}`);
@@ -1227,6 +1327,49 @@ ${results.length - failed.length} passed, ${failed.length} failed` + (allowance?
     return 2;
   }
 }
+async function testBoard(board, { project, scenarios, firmware, args, env, url, token, allowance, say }) {
+  const mine = scenarios.filter((s) => scenarioRunsOn(s, board.name));
+  if (!mine.length) {
+    say(`No scenario runs on the ${board.name}, so it's skipped`);
+    return { results: [], ciSeconds: 0, skipped: true };
+  }
+  if (mine.length < scenarios.length) say(`${scenarios.length - mine.length} scenario(s) skipped: not for the ${board.name}`);
+  if (board.engine === "esp32" && !token) {
+    return { results: [], ciSeconds: 0, error: new UsageError("ESP32 tests need a PulseMIRA API key in PULSEMIRA_TOKEN") };
+  }
+  try {
+    if (!firmware) firmware = (await build(project, board, { url, token, say, quiet: args.quiet })).firmware;
+  } catch (e) {
+    if (e instanceof BuildError) return { results: [], ciSeconds: 0, error: e };
+    throw e;
+  }
+  const results = [];
+  let ciSeconds = 0;
+  for (const scenario of mine) {
+    say(`
+\u25B6 ${scenario.name} (${board.name})`);
+    const r = await runOne(board, firmware, scenario, { args, env, token, say });
+    results.push(r);
+    ciSeconds += Math.ceil(r.simMs / 1e3);
+  }
+  if (token && allowance) {
+    await reportCiRun({ url, token, seconds: ciSeconds, run: runReport({ board: board.name, results, env }) });
+  }
+  return { results, ciSeconds };
+}
+function printBoardSummary(say, summary, boards, tail = "") {
+  const width = Math.max(...boards.map((b) => b.name.length));
+  say("\nBoards:");
+  for (const s of summary) say(`  ${s.skipped ? "\u2013" : s.code ? "\u2717" : "\u2713"} ${s.board.padEnd(width)}  ${s.text}`);
+  for (const b of boards.slice(summary.length)) say(`  \u2013 ${b.name.padEnd(width)}  not run`);
+  const ran = summary.filter((s) => !s.skipped);
+  const bad = ran.filter((s) => s.code).length;
+  say(`
+${ran.length - bad} of ${boards.length} boards passed, ${bad} failed` + (summary.length - ran.length ? `, ${summary.length - ran.length} skipped` : "") + (boards.length > summary.length ? `, ${boards.length - summary.length} not run` : "") + tail);
+}
+var worstCode = (summary) => summary.reduce((m, s) => Math.max(m, s.code), 0);
+var buildErrorCode = (e) => e.code === "sign_in_required" || e.code === "ci_minutes_used" || e.code === "pro_required" ? 2 : 3;
+var firmwareExt = (board) => board.engine === "avr" ? ".hex" : board.engine === "pico" ? ".uf2" : ".bin";
 async function build(project, board, { url, token, say, quiet }) {
   say(`Building ${project.sketchName} for ${board.name}\u2026`);
   const t = Date.now();
@@ -1278,7 +1421,7 @@ ${tail.map((l) => `      ${l}`).join("\n")}`);
 }
 function checkFirmwareKind(board, file) {
   const ext = extname(file).toLowerCase();
-  const want = board.engine === "avr" ? ".hex" : board.engine === "pico" ? ".uf2" : ".bin";
+  const want = firmwareExt(board);
   if (ext !== want) throw new UsageError(`${board.name} firmware should be a ${want} file, not ${ext || "a file with no extension"}`);
 }
 var fmtMinutes = (s) => s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
