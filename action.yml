@@ -1,0 +1,62 @@
+name: PulseMIRA Test
+description: Build an Arduino, Raspberry Pi Pico or ESP32 sketch and run its test scenarios in the PulseMIRA simulator.
+author: PulseCore Engineering
+branding:
+  icon: cpu
+  color: blue
+inputs:
+  token:
+    description: Your PulseMIRA API key (make one under API keys in the editor's account menu). Store it as a repository secret.
+    required: false
+  path:
+    description: The folder with the sketch and its *.test.yaml files.
+    required: false
+    default: .
+  board:
+    description: uno, nano, mega, pico or esp32. Can also be set as "board" in pulsemira.json.
+    required: false
+  scenarios:
+    description: Scenario files to run, separated by spaces. By default every *.test.yaml in the folder.
+    required: false
+  firmware:
+    description: Test this already-built .hex, .uf2 or .bin instead of building on PulseMIRA.
+    required: false
+  timeout:
+    description: Overrides every scenario's timeout, for example 20s.
+    required: false
+  junit:
+    description: Where to write a JUnit XML report.
+    required: false
+    default: pulsemira-results.xml
+  compile-url:
+    description: The PulseMIRA compile server. Leave empty for the normal one.
+    required: false
+  esp32-url:
+    description: The PulseMIRA ESP32 simulator (wss://...). Leave empty for the normal one.
+    required: false
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: Run the tests
+      shell: bash
+      env:
+        PULSEMIRA_TOKEN: ${{ inputs.token }}
+        PULSEMIRA_COMPILE_URL: ${{ inputs.compile-url }}
+        PULSEMIRA_ESP32_URL: ${{ inputs.esp32-url }}
+        IN_PATH: ${{ inputs.path }}
+        IN_BOARD: ${{ inputs.board }}
+        IN_SCENARIOS: ${{ inputs.scenarios }}
+        IN_FIRMWARE: ${{ inputs.firmware }}
+        IN_TIMEOUT: ${{ inputs.timeout }}
+        IN_JUNIT: ${{ inputs.junit }}
+      run: |
+        args=(test "$IN_PATH")
+        [ -n "$IN_BOARD" ] && args+=(--board "$IN_BOARD")
+        for s in $IN_SCENARIOS; do args+=(--scenario "$s"); done
+        [ -n "$IN_FIRMWARE" ] && args+=(--firmware "$IN_FIRMWARE")
+        [ -n "$IN_TIMEOUT" ] && args+=(--timeout "$IN_TIMEOUT")
+        [ -n "$IN_JUNIT" ] && args+=(--junit "$IN_JUNIT")
+        node "$GITHUB_ACTION_PATH/dist/pulsemira.mjs" "${args[@]}"
